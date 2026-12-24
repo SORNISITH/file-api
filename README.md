@@ -68,3 +68,4 @@ fileapi.Config{Store: MyStore{}, MaxSize: 50 << 20}
 - A body limit of your app must be bigger than `MaxSize` on this route.
 - More than one server: use a shared folder or your own `Store`.
 - Files are not checked for viruses.
+- Deleting a user does not delete their files: use `List` and `Delete`.

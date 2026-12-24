@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	authapi "github.com/SORNISITH/auth-api"
@@ -43,7 +44,7 @@ func newApp(t *testing.T) app {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 	dir := t.TempDir()
-	db, err := sql.Open("sqlite", filepath.Join(dir, "files.db"))
+	db, err := sql.Open("sqlite", filepath.Join(dir, "files.db")+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -152,5 +153,17 @@ func TestRefusedUploadsLeaveNothing(t *testing.T) {
 	a.upload("ann", "", "b.png", png)
 	if code, _ := a.upload("ann", "", "c.png", png); code != 409 {
 		t.Errorf("third file = %d, want 409", code)
+	}
+}
+
+func TestLimitHoldsForParallelUploads(t *testing.T) {
+	a := newApp(t)
+	var wg sync.WaitGroup
+	for range 30 {
+		wg.Go(func() { a.upload("ann", "", "a.png", png) })
+	}
+	wg.Wait()
+	if n := a.saved(t); n > 2 {
+		t.Fatalf("saved %d files, the limit is 2", n)
 	}
 }

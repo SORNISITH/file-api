@@ -159,14 +159,13 @@ func (m *Module) handleUpload(c *gin.Context) {
 		return
 	}
 	ctx := c.Request.Context()
-	// shortcut: uploads at the same time can pass MaxFiles by a few, count in a transaction for a hard limit.
-	var count int
-	if err := m.config.DB.QueryRowContext(ctx, m.sql("SELECT COUNT(*) FROM {t} WHERE owner_id = ?"), user.ID).Scan(&count); err != nil {
+	count, err := m.count(ctx, user.ID)
+	if err != nil {
 		m.fail(c, "count files", err)
 		return
 	}
 	if count >= m.config.MaxFiles {
-		c.JSON(http.StatusConflict, gin.H{"error": fmt.Sprintf("you have %d files, delete one first", count)})
+		m.full(c)
 		return
 	}
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, m.config.MaxSize+1<<20)
@@ -234,7 +233,30 @@ func (m *Module) save(c *gin.Context, ownerID, name string, content io.Reader) {
 		m.fail(c, "save file", err)
 		return
 	}
+	// Counts again, because uploads at the same time all pass the first check.
+	if count, err := m.count(ctx, ownerID); err != nil || count > m.config.MaxFiles {
+		if err := m.Delete(context.WithoutCancel(ctx), file.ID); err != nil {
+			m.config.Logger.Error("file-api: delete extra file", "id", file.ID, "error", err)
+		}
+		if err != nil {
+			m.fail(c, "count files", err)
+			return
+		}
+		m.full(c)
+		return
+	}
 	c.JSON(http.StatusCreated, file)
+}
+
+// count [Private]: returns the number of files of a user.
+func (m *Module) count(ctx context.Context, ownerID string) (count int, err error) {
+	err = m.config.DB.QueryRowContext(ctx, m.sql("SELECT COUNT(*) FROM {t} WHERE owner_id = ?"), ownerID).Scan(&count)
+	return count, err
+}
+
+// full [Private]: answers 409 when the user has too many files.
+func (m *Module) full(c *gin.Context) {
+	c.JSON(http.StatusConflict, gin.H{"error": fmt.Sprintf("the limit is %d files, delete one first", m.config.MaxFiles)})
 }
 
 // remove [Private]: deletes the content of a failed upload.
