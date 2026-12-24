@@ -167,3 +167,55 @@ func TestLimitHoldsForParallelUploads(t *testing.T) {
 		t.Fatalf("saved %d files, the limit is 2", n)
 	}
 }
+
+type ownUI struct{}
+
+func (ownUI) Mount(router gin.IRouter, config FrontendConfig) error {
+	router.GET("/mine", func(c *gin.Context) { c.String(200, "own "+config.API) })
+	return nil
+}
+
+func TestUI(t *testing.T) {
+	get := func(ui Frontend, off bool, path string) (int, string) {
+		r := gin.New()
+		db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "ui.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		if err := New(Config{Router: r, Auth: headerAuth{}, DB: db, MaxSize: 77, UI: ui, DisableUI: off}).Init(); err != nil {
+			t.Fatal(err)
+		}
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
+		return w.Code, w.Body.String()
+	}
+	if code, page := get(nil, false, "/api/files/ui"); code != 200 || !strings.Contains(page, `data-max="77"`) || !strings.Contains(page, `data-api="/api/files"`) {
+		t.Error("default page", code, page)
+	}
+	if _, page := get(ownUI{}, false, "/mine"); page != "own /api/files" {
+		t.Error("own page", page)
+	}
+	if code, page := get(nil, true, "/api/files/ui"); strings.Contains(page, "<html") || code != 404 {
+		t.Error("the page is not off", code)
+	}
+}
+
+func TestUIInGroup(t *testing.T) {
+	r := gin.New()
+	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "group.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := New(Config{Router: r.Group("/v1"), Auth: headerAuth{}, DB: db, Prefix: "/x/"}).Init(); err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string]string{"/v1/x/ui": `data-api="/v1/x"`, "/v1/x/ui/page.js": "fetch"} {
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
+		if w.Code != 200 || !strings.Contains(w.Body.String(), want) || strings.HasSuffix(path, "/ui") && !strings.Contains(w.Body.String(), `src="/v1/x/ui/page.js"`) {
+			t.Error(path, w.Code, w.Body)
+		}
+	}
+}

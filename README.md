@@ -11,6 +11,14 @@ if err := files.Init(); err != nil {
 }
 ```
 
+Page to upload and manage files, on `/api/files/ui` or your own address:
+
+```go
+fileapi.Config{UI: fileui.New(fileui.Config{Prefix: "/files", Style: "grid"})} // list, grid, folder, film, split
+```
+
+Or your own form:
+
 ```html
 <form method="post" action="/api/files?public=1" enctype="multipart/form-data">
   <input type="file" name="file"><button>Upload</button>
@@ -32,6 +40,8 @@ if err := files.Init(); err != nil {
 | `MaxFiles` | `int` | `100` for one user |
 | `Types` | `[]string` | JPEG, PNG, GIF, WebP, PDF; read from the content |
 | `Logger` | `*slog.Logger` | `slog.Default()` |
+| `UI` | `fileapi.Frontend` | `fileui.New(fileui.Config{...})` or your own (default: `file-ui` on `/api/files/ui`) |
+| `DisableUI` | `bool` | `false`; `true` = no page |
 
 ## Custom
 
@@ -53,6 +63,7 @@ fileapi.Config{Store: MyStore{}, MaxSize: 50 << 20}
 - `(m *Module) List(ctx, ownerID string) ([]File, error)`
 - `(m *Module) Delete(ctx, id string) error`
 - `fileapi.Store` interface: `Save`, `Open`, `Delete`
+- `fileapi.Frontend` interface: `Mount(router gin.IRouter, config FrontendConfig) error`
 
 ## Endpoints
 
@@ -62,6 +73,7 @@ fileapi.Config{Store: MyStore{}, MaxSize: 50 << 20}
 | `GET` | `/api/files` | own files |
 | `GET` | `/api/files/:id` | content; `404` when not allowed |
 | `DELETE` | `/api/files/:id` | `204` |
+| `GET` | `/api/files/ui` | page from `file-ui` |
 
 ## Limits
 

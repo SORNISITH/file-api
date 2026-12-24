@@ -27,6 +27,7 @@ import (
 	"time"
 
 	authapi "github.com/SORNISITH/auth-api"
+	fileui "github.com/SORNISITH/file-ui"
 	"github.com/gin-gonic/gin"
 )
 
@@ -39,17 +40,19 @@ type Store interface {
 
 // Config [Public]: settings and dependencies.
 type Config struct {
-	Router   gin.IRouter           // required
-	Auth     authapi.Authenticator // required
-	DB       *sql.DB               // required
-	Dialect  string                // "sqlite" (default) | "postgres" | "mysql"
-	Table    string                // "nz_files" (default)
-	Prefix   string                // "/api/files" (default)
-	Store    Store                 // fileapi.Disk{Dir: "./uploads"} (default)
-	MaxSize  int64                 // 10 << 20 (default), bytes of one file
-	MaxFiles int                   // 100 (default), files of one user
-	Types    []string              // []string{"image/jpeg", "image/png", "image/gif", "image/webp", "application/pdf"} (default)
-	Logger   *slog.Logger          // slog.Default() (default)
+	Router    gin.IRouter           // required
+	Auth      authapi.Authenticator // required
+	DB        *sql.DB               // required
+	Dialect   string                // "sqlite" (default) | "postgres" | "mysql"
+	Table     string                // "nz_files" (default)
+	Prefix    string                // "/api/files" (default)
+	Store     Store                 // fileapi.Disk{Dir: "./uploads"} (default)
+	MaxSize   int64                 // 10 << 20 (default), bytes of one file
+	MaxFiles  int                   // 100 (default), files of one user
+	Types     []string              // []string{"image/jpeg", "image/png", "image/gif", "image/webp", "application/pdf"} (default)
+	Logger    *slog.Logger          // slog.Default() (default)
+	UI        Frontend              // fileui.New(fileui.Config{Prefix: "/files"}) (default file-ui on {Prefix}/ui)
+	DisableUI bool                  // true -> no page
 }
 
 // File [Public]: one uploaded file.
@@ -64,8 +67,19 @@ type File struct {
 	CreatedAt time.Time `json:"created_at"`
 }
 
+// FrontendConfig [Public]: settings passed to a Frontend.
+type FrontendConfig = fileui.Host
+
+// Frontend [Interface]: mounts the page.
+type Frontend interface {
+	Mount(router gin.IRouter, config FrontendConfig) error
+}
+
 // Module [Public]: uploads and serves files.
-type Module struct{ config Config }
+type Module struct {
+	config Config
+	path   string // full address of the routes
+}
 
 // ErrNotFound [Public]: the file does not exist.
 var ErrNotFound = errors.New("file-api: file not found")
@@ -99,7 +113,7 @@ func New(config Config) *Module {
 	if config.Logger == nil {
 		config.Logger = slog.Default()
 	}
-	return &Module{config: config}
+	return &Module{config: config, path: basePath(config.Router) + config.Prefix}
 }
 
 // Init [Public]: creates the table and mounts the routes.
@@ -123,7 +137,18 @@ func (m *Module) Init() error {
 	group.GET("", c.Auth.RequireAuth(), m.handleList)
 	group.GET("/:id", m.handleGet)
 	group.DELETE("/:id", c.Auth.RequireAuth(), m.handleDelete)
-	return nil
+	if c.DisableUI {
+		return nil
+	}
+	host := FrontendConfig{Prefix: c.Prefix + "/ui", API: m.path, MaxSize: c.MaxSize, Types: c.Types}
+	if auth, ok := c.Auth.(*authapi.Module); ok {
+		host.LoginURL = auth.Routes.LoginPage
+	}
+	ui := c.UI
+	if ui == nil {
+		ui = fileui.New(fileui.Config{})
+	}
+	return ui.Mount(c.Router, host)
 }
 
 // Find [Public]: returns one file.
@@ -207,7 +232,7 @@ func (m *Module) save(c *gin.Context, ownerID, name string, content io.Reader) {
 		return
 	}
 	file := File{ID: rand.Text(), OwnerID: ownerID, Name: cleanName(name), Type: kind, Public: c.Query("public") == "1", CreatedAt: time.Now().UTC().Truncate(time.Millisecond)}
-	file.URL = m.config.Prefix + "/" + file.ID
+	file.URL = m.path + "/" + file.ID
 	limited := &limitReader{reader: start, left: m.config.MaxSize}
 	if err := m.config.Store.Save(ctx, file.ID, limited); err != nil {
 		m.remove(file.ID)
@@ -303,7 +328,7 @@ func (m *Module) handleGet(c *gin.Context) {
 	header.Set("Content-Type", file.Type)
 	header.Set("X-Content-Type-Options", "nosniff")
 	header.Set("Content-Disposition", mime.FormatMediaType(show, map[string]string{"filename": file.Name}))
-	header.Set("Cache-Control", "private, max-age=3600")
+	header.Set("Cache-Control", "private, no-cache")
 	if file.Public {
 		header.Set("Cache-Control", "public, max-age=3600")
 	}
@@ -367,7 +392,7 @@ func (m *Module) query(ctx context.Context, where string, args ...any) ([]File, 
 		if err := rows.Scan(&file.ID, &file.OwnerID, &file.Name, &file.Type, &file.Size, &public, &created); err != nil {
 			return nil, err
 		}
-		file.Public, file.CreatedAt, file.URL = public == 1, time.UnixMilli(created).UTC(), m.config.Prefix+"/"+file.ID
+		file.Public, file.CreatedAt, file.URL = public == 1, time.UnixMilli(created).UTC(), m.path+"/"+file.ID
 		files = append(files, file)
 	}
 	return files, rows.Err()
@@ -453,4 +478,12 @@ func (d Disk) Delete(_ context.Context, id string) error {
 		return err
 	}
 	return nil
+}
+
+// basePath [Private]: returns the address of a router group, "" for the main router.
+func basePath(router gin.IRouter) string {
+	if group, ok := router.(interface{ BasePath() string }); ok {
+		return strings.TrimRight(group.BasePath(), "/")
+	}
+	return ""
 }
