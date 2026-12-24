@@ -1,0 +1,156 @@
+package fileapi
+
+import (
+	"bytes"
+	"database/sql"
+	"encoding/json"
+	"mime/multipart"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	authapi "github.com/SORNISITH/auth-api"
+	"github.com/gin-gonic/gin"
+	_ "modernc.org/sqlite"
+)
+
+type headerAuth struct{}
+
+func (headerAuth) CurrentUser(c *gin.Context) (authapi.User, bool) {
+	id := c.GetHeader("X-User")
+	return authapi.User{ID: id}, id != ""
+}
+func (headerAuth) InjectUser() gin.HandlerFunc { return func(*gin.Context) {} }
+func (a headerAuth) RequireAuth() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if _, ok := a.CurrentUser(c); !ok {
+			c.AbortWithStatus(http.StatusUnauthorized)
+		}
+	}
+}
+
+const png = "\x89PNG\r\n\x1a\n"
+
+type app struct {
+	router *gin.Engine
+	dir    string
+}
+
+func newApp(t *testing.T) app {
+	t.Helper()
+	gin.SetMode(gin.TestMode)
+	dir := t.TempDir()
+	db, err := sql.Open("sqlite", filepath.Join(dir, "files.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	a := app{gin.New(), filepath.Join(dir, "uploads")}
+	if err := New(Config{Router: a.router, Auth: headerAuth{}, DB: db, Store: Disk{Dir: a.dir}, MaxSize: 1000, MaxFiles: 2}).Init(); err != nil {
+		t.Fatal(err)
+	}
+	return a
+}
+
+func (a app) do(method, path, user string) *httptest.ResponseRecorder {
+	r := httptest.NewRequest(method, path, nil)
+	r.Header.Set("X-User", user)
+	w := httptest.NewRecorder()
+	a.router.ServeHTTP(w, r)
+	return w
+}
+
+func (a app) upload(user, query, name, content string) (int, File) {
+	var body bytes.Buffer
+	form := multipart.NewWriter(&body)
+	part, _ := form.CreateFormFile("file", name)
+	part.Write([]byte(content))
+	form.Close()
+	r := httptest.NewRequest("POST", "/api/files"+query, &body)
+	r.Header.Set("Content-Type", form.FormDataContentType())
+	r.Header.Set("X-User", user)
+	w := httptest.NewRecorder()
+	a.router.ServeHTTP(w, r)
+	var file File
+	_ = json.Unmarshal(w.Body.Bytes(), &file)
+	return w.Code, file
+}
+
+func (a app) saved(t *testing.T) int {
+	t.Helper()
+	entries, err := os.ReadDir(a.dir)
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	return len(entries)
+}
+
+func TestOnlyTheOwnerUsesAPrivateFile(t *testing.T) {
+	a := newApp(t)
+	code, file := a.upload("ann", "", "../../me \"1\".png", png+"data")
+	if code != 201 || file.Type != "image/png" || file.Size != int64(len(png)+4) || strings.Contains(file.Name, "/") {
+		t.Fatalf("%d %+v", code, file)
+	}
+	w := a.do("GET", file.URL, "ann")
+	if w.Code != 200 || w.Body.String() != png+"data" || w.Header().Get("X-Content-Type-Options") != "nosniff" || !strings.HasPrefix(w.Header().Get("Content-Disposition"), "inline") {
+		t.Fatalf("%d %v", w.Code, w.Header())
+	}
+	for _, user := range []string{"", "bob"} {
+		if w := a.do("GET", file.URL, user); w.Code != 404 {
+			t.Errorf("%q reads a private file: %d", user, w.Code)
+		}
+	}
+	if w := a.do("DELETE", file.URL, "bob"); w.Code != 404 {
+		t.Errorf("bob deletes: %d", w.Code)
+	}
+	if w := a.do("GET", "/api/files", "bob"); strings.TrimSpace(w.Body.String()) != "[]" {
+		t.Errorf("bob lists %s", w.Body)
+	}
+	if w := a.do("DELETE", file.URL, "ann"); w.Code != 204 || a.saved(t) != 0 {
+		t.Errorf("delete = %d, files left %d", w.Code, a.saved(t))
+	}
+}
+
+func TestPublicFile(t *testing.T) {
+	a := newApp(t)
+	_, file := a.upload("ann", "?public=1", "me.png", png)
+	if w := a.do("GET", file.URL, ""); w.Code != 200 {
+		t.Errorf("public file = %d", w.Code)
+	}
+	if w := a.do("DELETE", file.URL, "bob"); w.Code != 404 {
+		t.Errorf("bob deletes a public file: %d", w.Code)
+	}
+}
+
+func TestRefusedUploadsLeaveNothing(t *testing.T) {
+	a := newApp(t)
+	for name, c := range map[string]struct {
+		content string
+		want    int
+	}{
+		"page named png": {"<html><script>alert(1)</script>", 415},
+		"empty":          {"", 400},
+		"one byte over":  {png + strings.Repeat("a", 1001-len(png)), 413},
+		"far over":       {png + strings.Repeat("a", 3<<20), 413},
+	} {
+		if code, _ := a.upload("ann", "", "a.png", c.content); code != c.want {
+			t.Errorf("%s = %d, want %d", name, code, c.want)
+		}
+	}
+	if code, _ := a.upload("", "", "a.png", png); code != 401 {
+		t.Errorf("signed out = %d", code)
+	}
+	if a.saved(t) != 0 {
+		t.Errorf("%d files left", a.saved(t))
+	}
+	if code, _ := a.upload("ann", "", "a.png", png+strings.Repeat("a", 1000-len(png))); code != 201 {
+		t.Errorf("exact limit = %d", code)
+	}
+	a.upload("ann", "", "b.png", png)
+	if code, _ := a.upload("ann", "", "c.png", png); code != 409 {
+		t.Errorf("third file = %d, want 409", code)
+	}
+}

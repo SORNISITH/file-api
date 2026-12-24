@@ -1,0 +1,5 @@
+[
+  {"method": "GET", "path": "/api/files", "label": "My files", "description": "Needs login.", "expect_status": 401, "expect_body": "\"authenticated\":false"},
+  {"method": "POST", "path": "/api/files", "label": "Upload a file", "description": "Needs login, form field: file.", "expect_status": 401, "expect_body": "\"authenticated\":false"},
+  {"method": "GET", "path": "/api/files/x", "label": "Open a file", "description": "404 when it is missing or private.", "expect_status": 404, "expect_body": "file not found"}
+]
