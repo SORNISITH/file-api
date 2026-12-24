@@ -35,15 +35,28 @@ Or your own form:
 | `Dialect` | `string` | `"sqlite"`, `"postgres"`, `"mysql"` |
 | `Table` | `string` | `"nz_files"` |
 | `Prefix` | `string` | `"/api/files"` |
-| `Store` | `fileapi.Store` | `fileapi.Disk{Dir: "./uploads"}` |
+| `Store` | `fileapi.Store` | `fileapi.Disk{Dir: "./uploads"}`, `fileapi.S3FromEnv()` |
 | `MaxSize` | `int64` | `10 << 20` bytes for one file |
 | `MaxFiles` | `int` | `100` for one user |
 | `Types` | `[]string` | JPEG, PNG, GIF, WebP, PDF; read from the content |
+| `Sizes` | `[]int` | `200, 400, 800, 1600`: widths for small images |
 | `Logger` | `*slog.Logger` | `slog.Default()` |
 | `UI` | `fileapi.Frontend` | `fileui.New(fileui.Config{...})` or your own (default: `file-ui` on `/api/files/ui`) |
 | `DisableUI` | `bool` | `false`; `true` = no page |
 
 ## Custom
+
+Cloud storage (Amazon S3, Cloudflare R2, MinIO), settings from the `S3_*` lines in `config.example`:
+
+```go
+fileapi.Config{Store: fileapi.S3FromEnv()}
+```
+
+Small image, made once and saved next to the file:
+
+```html
+<img src="/api/files/ID?w=400">
+```
 
 ```go
 type MyStore struct{} // for example S3
@@ -62,6 +75,7 @@ fileapi.Config{Store: MyStore{}, MaxSize: 50 << 20}
 - `(m *Module) Find(ctx, id string) (File, error)`
 - `(m *Module) List(ctx, ownerID string) ([]File, error)`
 - `(m *Module) Delete(ctx, id string) error`
+- `fileapi.Disk{Dir}`, `fileapi.S3{Endpoint, Region, Bucket, Folder, AccessKey, SecretKey}`, `fileapi.S3FromEnv() S3`, `(S3) CreateBucket(ctx) error`
 - `fileapi.Store` interface: `Save`, `Open`, `Delete`
 - `fileapi.Frontend` interface: `Mount(router gin.IRouter, config FrontendConfig) error`
 
@@ -72,11 +86,14 @@ fileapi.Config{Store: MyStore{}, MaxSize: 50 << 20}
 | `POST` | `/api/files` (`?public=1`: everyone can open it) | `201` file; `409` too many, `413` too big, `415` wrong type |
 | `GET` | `/api/files` | own files |
 | `GET` | `/api/files/:id` | content; `404` when not allowed |
+| `GET` | `/api/files/:id?w=400` | small image without its photo data such as the place; `400` other width, `415` not an image |
 | `DELETE` | `/api/files/:id` | `204` |
 | `GET` | `/api/files/ui` | page from `file-ui` |
 
 ## Limits
 
+- Small images: 40 megapixels at most, a moving GIF becomes one picture.
+- `S3`: the server sends the file, a video cannot be opened in the middle.
 - A body limit of your app must be bigger than `MaxSize` on this route.
 - More than one server: use a shared folder or your own `Store`.
 - Files are not checked for viruses.

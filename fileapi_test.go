@@ -33,7 +33,7 @@ func (a headerAuth) RequireAuth() gin.HandlerFunc {
 	}
 }
 
-const png = "\x89PNG\r\n\x1a\n"
+const pngHead = "\x89PNG\r\n\x1a\n"
 
 type app struct {
 	router *gin.Engine
@@ -91,12 +91,12 @@ func (a app) saved(t *testing.T) int {
 
 func TestOnlyTheOwnerUsesAPrivateFile(t *testing.T) {
 	a := newApp(t)
-	code, file := a.upload("ann", "", "../../me \"1\".png", png+"data")
-	if code != 201 || file.Type != "image/png" || file.Size != int64(len(png)+4) || strings.Contains(file.Name, "/") {
+	code, file := a.upload("ann", "", "../../me \"1\".png", pngHead+"data")
+	if code != 201 || file.Type != "image/png" || file.Size != int64(len(pngHead)+4) || strings.Contains(file.Name, "/") {
 		t.Fatalf("%d %+v", code, file)
 	}
 	w := a.do("GET", file.URL, "ann")
-	if w.Code != 200 || w.Body.String() != png+"data" || w.Header().Get("X-Content-Type-Options") != "nosniff" || !strings.HasPrefix(w.Header().Get("Content-Disposition"), "inline") {
+	if w.Code != 200 || w.Body.String() != pngHead+"data" || w.Header().Get("X-Content-Type-Options") != "nosniff" || !strings.HasPrefix(w.Header().Get("Content-Disposition"), "inline") {
 		t.Fatalf("%d %v", w.Code, w.Header())
 	}
 	for _, user := range []string{"", "bob"} {
@@ -117,7 +117,7 @@ func TestOnlyTheOwnerUsesAPrivateFile(t *testing.T) {
 
 func TestPublicFile(t *testing.T) {
 	a := newApp(t)
-	_, file := a.upload("ann", "?public=1", "me.png", png)
+	_, file := a.upload("ann", "?public=1", "me.png", pngHead)
 	if w := a.do("GET", file.URL, ""); w.Code != 200 {
 		t.Errorf("public file = %d", w.Code)
 	}
@@ -134,24 +134,24 @@ func TestRefusedUploadsLeaveNothing(t *testing.T) {
 	}{
 		"page named png": {"<html><script>alert(1)</script>", 415},
 		"empty":          {"", 400},
-		"one byte over":  {png + strings.Repeat("a", 1001-len(png)), 413},
-		"far over":       {png + strings.Repeat("a", 3<<20), 413},
+		"one byte over":  {pngHead + strings.Repeat("a", 1001-len(pngHead)), 413},
+		"far over":       {pngHead + strings.Repeat("a", 3<<20), 413},
 	} {
 		if code, _ := a.upload("ann", "", "a.png", c.content); code != c.want {
 			t.Errorf("%s = %d, want %d", name, code, c.want)
 		}
 	}
-	if code, _ := a.upload("", "", "a.png", png); code != 401 {
+	if code, _ := a.upload("", "", "a.png", pngHead); code != 401 {
 		t.Errorf("signed out = %d", code)
 	}
 	if a.saved(t) != 0 {
 		t.Errorf("%d files left", a.saved(t))
 	}
-	if code, _ := a.upload("ann", "", "a.png", png+strings.Repeat("a", 1000-len(png))); code != 201 {
+	if code, _ := a.upload("ann", "", "a.png", pngHead+strings.Repeat("a", 1000-len(pngHead))); code != 201 {
 		t.Errorf("exact limit = %d", code)
 	}
-	a.upload("ann", "", "b.png", png)
-	if code, _ := a.upload("ann", "", "c.png", png); code != 409 {
+	a.upload("ann", "", "b.png", pngHead)
+	if code, _ := a.upload("ann", "", "c.png", pngHead); code != 409 {
 		t.Errorf("third file = %d, want 409", code)
 	}
 }
@@ -160,7 +160,7 @@ func TestLimitHoldsForParallelUploads(t *testing.T) {
 	a := newApp(t)
 	var wg sync.WaitGroup
 	for range 30 {
-		wg.Go(func() { a.upload("ann", "", "a.png", png) })
+		wg.Go(func() { a.upload("ann", "", "a.png", pngHead) })
 	}
 	wg.Wait()
 	if n := a.saved(t); n > 2 {

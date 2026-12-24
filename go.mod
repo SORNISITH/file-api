@@ -6,6 +6,7 @@ require (
 	github.com/SORNISITH/auth-api v0.2.0
 	github.com/SORNISITH/file-ui v0.1.0
 	github.com/gin-gonic/gin v1.12.0
+	golang.org/x/image v0.49.0
 	modernc.org/sqlite v1.64.0
 )
 

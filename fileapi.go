@@ -4,7 +4,8 @@
 //	err := files.Init()
 //
 // Routes: POST GET /api/files  GET DELETE /api/files/:id
-// Custom: Config{Store: myStore, MaxSize: 50 << 20}
+// Small images: GET /api/files/:id?w=400
+// Custom: Config{Store: fileapi.S3FromEnv(), MaxSize: 50 << 20}
 package fileapi
 
 import (
@@ -46,10 +47,11 @@ type Config struct {
 	Dialect   string                // "sqlite" (default) | "postgres" | "mysql"
 	Table     string                // "nz_files" (default)
 	Prefix    string                // "/api/files" (default)
-	Store     Store                 // fileapi.Disk{Dir: "./uploads"} (default)
+	Store     Store                 // fileapi.Disk{Dir: "./uploads"} (default) | fileapi.S3FromEnv()
 	MaxSize   int64                 // 10 << 20 (default), bytes of one file
 	MaxFiles  int                   // 100 (default), files of one user
 	Types     []string              // []string{"image/jpeg", "image/png", "image/gif", "image/webp", "application/pdf"} (default)
+	Sizes     []int                 // []int{200, 400, 800, 1600} (default), widths for ?w=
 	Logger    *slog.Logger          // slog.Default() (default)
 	UI        Frontend              // fileui.New(fileui.Config{Prefix: "/files"}) (default file-ui on {Prefix}/ui)
 	DisableUI bool                  // true -> no page
@@ -78,7 +80,8 @@ type Frontend interface {
 // Module [Public]: uploads and serves files.
 type Module struct {
 	config Config
-	path   string // full address of the routes
+	resize chan struct{} // two images at a time, a big one needs much memory
+	path   string        // full address of the routes
 }
 
 // ErrNotFound [Public]: the file does not exist.
@@ -113,7 +116,10 @@ func New(config Config) *Module {
 	if config.Logger == nil {
 		config.Logger = slog.Default()
 	}
-	return &Module{config: config, path: basePath(config.Router) + config.Prefix}
+	if len(config.Sizes) == 0 {
+		config.Sizes = []int{200, 400, 800, 1600}
+	}
+	return &Module{config: config, resize: make(chan struct{}, 2), path: basePath(config.Router) + config.Prefix}
 }
 
 // Init [Public]: creates the table and mounts the routes.
@@ -121,6 +127,11 @@ func (m *Module) Init() error {
 	c := m.config
 	if c.Router == nil || c.Auth == nil || c.DB == nil {
 		return errors.New("file-api: Router, Auth and DB are required")
+	}
+	if check, ok := c.Store.(interface{ Check() error }); ok {
+		if err := check.Check(); err != nil {
+			return err
+		}
 	}
 	if !tableName.MatchString(c.Table) {
 		return fmt.Errorf("file-api: wrong Table %q", c.Table)
@@ -173,7 +184,11 @@ func (m *Module) Delete(ctx context.Context, id string) error {
 	if _, err := m.config.DB.ExecContext(ctx, m.sql("DELETE FROM {t} WHERE id = ?"), id); err != nil {
 		return err
 	}
-	return m.config.Store.Delete(ctx, id)
+	err := m.config.Store.Delete(ctx, id)
+	for _, width := range m.config.Sizes {
+		err = errors.Join(err, m.config.Store.Delete(ctx, sizedID(id, width)))
+	}
+	return err
 }
 
 // handleUpload [Route]: POST /api/files
@@ -314,6 +329,15 @@ func (m *Module) handleGet(c *gin.Context) {
 	if !ok {
 		return
 	}
+	if c.Query("w") != "" {
+		m.handleSized(c, file)
+		return
+	}
+	m.serve(c, file)
+}
+
+// serve [Private]: sends the file as it was uploaded.
+func (m *Module) serve(c *gin.Context, file File) {
 	content, err := m.config.Store.Open(c.Request.Context(), file.ID)
 	if err != nil {
 		m.fail(c, "open file", err)
@@ -459,12 +483,19 @@ func (d Disk) Save(_ context.Context, id string, content io.Reader) error {
 	if err := os.MkdirAll(d.Dir, 0o700); err != nil {
 		return err
 	}
-	file, err := os.OpenFile(filepath.Join(d.Dir, id), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	// Another name first, so nobody opens a half written file.
+	file, err := os.CreateTemp(d.Dir, ".part-*")
 	if err != nil {
 		return err
 	}
 	_, err = io.Copy(file, content)
-	return errors.Join(err, file.Close())
+	if err = errors.Join(err, file.Close()); err == nil {
+		err = os.Rename(file.Name(), filepath.Join(d.Dir, id))
+	}
+	if err != nil {
+		err = errors.Join(err, os.Remove(file.Name()))
+	}
+	return err
 }
 
 // Open [Public]: opens a file.
