@@ -17,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"mime"
 	"net/http"
@@ -57,6 +58,8 @@ type Config struct {
 	Logger    *slog.Logger                                 // slog.Default() (default)
 	UI        Frontend                                     // fileui.New(fileui.Config{Prefix: "/files"}) (default file-ui on {Prefix}/ui)
 	DisableUI bool                                         // true -> no page
+	Pages     fs.FS                                        // webFS or os.DirFS("web"): Clean keeps files that these pages show
+	Keep      string                                       // os.Getenv("SITE_CSS"): Clean keeps files named in this text
 }
 
 // File [Public]: one uploaded file.
@@ -220,6 +223,9 @@ func (m *Module) Clean(ctx context.Context, age time.Duration, queries ...string
 			return 0, fmt.Errorf("file-api: clean: %w", err)
 		}
 	}
+	if err := m.shown(used); err != nil {
+		return 0, fmt.Errorf("file-api: clean: %w", err)
+	}
 	deleted := 0
 	for _, file := range old {
 		if used[file.ID] {
@@ -231,6 +237,26 @@ func (m *Module) Clean(ctx context.Context, age time.Duration, queries ...string
 		deleted++
 	}
 	return deleted, nil
+}
+
+// shown [Private]: adds the files that Config.Pages and Config.Keep name.
+func (m *Module) shown(used map[string]bool) error {
+	for _, id := range fileID.FindAllString(m.config.Keep, -1) {
+		used[id] = true
+	}
+	if m.config.Pages == nil {
+		return nil
+	}
+	return fs.WalkDir(m.config.Pages, ".", func(name string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		text, err := fs.ReadFile(m.config.Pages, name)
+		for _, id := range fileID.FindAllString(string(text), -1) {
+			used[id] = true
+		}
+		return err
+	})
 }
 
 // named [Private]: collects the file IDs in every column of a query.

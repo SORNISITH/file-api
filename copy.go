@@ -7,14 +7,15 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"slices"
 	"strings"
 	"time"
 )
 
 const gone = ".gone" // a file that is not in the app any more
 
-// Copy [Public]: copies new files from the Store to a folder that works as Disk{Dir: dir}; a deleted file stays there for the keep time.
-func (m *Module) Copy(ctx context.Context, dir string, keep time.Duration) error {
+// Copy [Public]: copies new files from the Store to a folder that works as Disk{Dir: dir}; a deleted file stays there for the keep time; more = IDs that other modules saved in the Store.
+func (m *Module) Copy(ctx context.Context, dir string, keep time.Duration, more ...string) error {
 	files, err := m.query(ctx, "")
 	if err != nil {
 		return err
@@ -29,12 +30,16 @@ func (m *Module) Copy(ctx context.Context, dir string, keep time.Duration) error
 	defer root.Close()
 	used := map[string]bool{}
 	var problems error
+	ids := slices.Clone(more)
 	for _, file := range files {
-		used[file.ID] = true
-		if _, err := root.Stat(file.ID); errors.Is(err, fs.ErrNotExist) {
-			err = m.copyOne(ctx, root, file.ID)
+		ids = append(ids, file.ID)
+	}
+	for i, id := range ids {
+		used[id] = true
+		if _, err := root.Stat(id); errors.Is(err, fs.ErrNotExist) {
+			err = m.copyOne(ctx, root, id, i >= len(more))
 			if err != nil { // the next files can still work
-				problems = errors.Join(problems, fmt.Errorf("file-api: copy %s: %w", file.ID, err))
+				problems = errors.Join(problems, fmt.Errorf("file-api: copy %s: %w", id, err))
 			}
 		} else if err != nil {
 			return errors.Join(problems, err)
@@ -62,12 +67,12 @@ func (m *Module) Copy(ctx context.Context, dir string, keep time.Duration) error
 	return problems
 }
 
-// copyOne [Private]: copies one file, half copies never get the real name.
-func (m *Module) copyOne(ctx context.Context, root *os.Root, id string) error {
+// copyOne [Private]: copies one file, half copies never get the real name; ours = the file is in our table.
+func (m *Module) copyOne(ctx context.Context, root *os.Root, id string, ours bool) error {
 	in, err := m.config.Store.Open(ctx, id)
 	if err != nil {
 		// Deleted while we copy?
-		if left, look := m.query(ctx, "WHERE id = ?", id); look == nil && len(left) == 0 {
+		if left, look := m.query(ctx, "WHERE id = ?", id); ours && look == nil && len(left) == 0 {
 			return nil
 		}
 		return err

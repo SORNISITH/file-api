@@ -44,6 +44,8 @@ Or your own form:
 | `Logger` | `*slog.Logger` | `slog.Default()` |
 | `UI` | `fileapi.Frontend` | `fileui.New(fileui.Config{...})` or your own (default: `file-ui` on `/api/files/ui`) |
 | `DisableUI` | `bool` | `false`; `true` = no page |
+| `Pages` | `fs.FS` | `nil`; `Clean` keeps files that these pages name, for example `webFS` |
+| `Keep` | `string` | `""`; `Clean` keeps files named in this text, for example your CSS setting |
 
 ## Custom
 
@@ -84,7 +86,7 @@ fileapi.Config{Store: MyStore{}, MaxSize: 50 << 20}
 - `(m *Module) Delete(ctx, id string) error`
 - `(m *Module) DeleteUser(ctx, userID string) error`: all files of a user, for `authapi.Config{OnDelete}`
 - `(m *Module) Clean(ctx, age time.Duration, queries ...string) (int, error)`: deletes files older than `age` that no query names, for example `"SELECT image FROM products"`
-- `(m *Module) Copy(ctx, dir string, keep time.Duration) error`: copies S3 files to a folder, for the backup
+- `(m *Module) Copy(ctx, dir string, keep time.Duration, more ...string) error`: copies S3 files to a folder, for the backup; `more` = IDs that other modules saved in the `Store`
 - `fileapi.Disk{Dir}`, `fileapi.S3{Endpoint, Region, Bucket, Folder, AccessKey, SecretKey}`, `fileapi.S3FromEnv() S3`, `(S3) CreateBucket(ctx) error`
 - `fileapi.Store` interface: `Save`, `Open`, `Delete`
 - `fileapi.Frontend` interface: `Mount(router gin.IRouter, config FrontendConfig) error`
@@ -108,5 +110,5 @@ fileapi.Config{Store: MyStore{}, MaxSize: 50 << 20}
 - A body limit of your app must be bigger than `MaxSize` on this route.
 - More than one server: use a shared folder or your own `Store`.
 - Files are not checked for viruses.
-- `Clean` deletes: give it a query for every table and text that names files.
+- `Clean` deletes: give it a query for every table and text that names files, and `Config.Pages` / `Config.Keep` for your pages and CSS.
 - Deleting a user does not delete their files: call `DeleteUser` in `authapi.Config{OnDelete}`.

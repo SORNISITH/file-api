@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	authapi "github.com/SORNISITH/auth-api"
@@ -281,6 +282,9 @@ func TestClean(t *testing.T) {
 	if clean(0) == nil || clean(0, posts, "SELECT x FROM missing") == nil {
 		t.Error("cleans without knowing every place")
 	}
+	m.config.Pages, m.config.Keep = fstest.MapFS{"web/about.md": {Data: []byte("![me](/api/files/" + lost.ID + ")")}}, "body{background:url(/api/files/"+image.ID+")}"
+	clean(0, "SELECT body FROM posts")
+	m.config.Pages, m.config.Keep = nil, ""
 	if err := clean(1, posts); err != nil || a.saved(t) != 2 {
 		t.Error(err, a.saved(t))
 	}
@@ -330,6 +334,18 @@ func TestCopy(t *testing.T) {
 		}
 	}
 	if got := names(0); got != "one" {
+		t.Error(got)
+	}
+	if err := (Disk{Dir: a.dir}).Save(t.Context(), "print-A", strings.NewReader("x")); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Copy(t.Context(), dir, time.Hour, "print-A"); err != nil {
+		t.Fatal(err)
+	}
+	if m.Copy(t.Context(), dir, time.Hour, "print-B") == nil {
+		t.Error("no error for a file that cannot be copied")
+	}
+	if got := names(time.Hour); got != "one print-A.gone" {
 		t.Error(got)
 	}
 	in, err := Disk{Dir: dir}.Open(t.Context(), one.ID)
