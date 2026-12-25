@@ -82,6 +82,9 @@ fileapi.Config{Store: MyStore{}, MaxSize: 50 << 20}
 - `(m *Module) Find(ctx, id string) (File, error)`
 - `(m *Module) List(ctx, ownerID string) ([]File, error)`
 - `(m *Module) Delete(ctx, id string) error`
+- `(m *Module) DeleteUser(ctx, userID string) error`: all files of a user, for `authapi.Config{OnDelete}`
+- `(m *Module) Clean(ctx, age time.Duration, queries ...string) (int, error)`: deletes files older than `age` that no query names, for example `"SELECT image FROM products"`
+- `(m *Module) Copy(ctx, dir string, keep time.Duration) error`: copies S3 files to a folder, for the backup
 - `fileapi.Disk{Dir}`, `fileapi.S3{Endpoint, Region, Bucket, Folder, AccessKey, SecretKey}`, `fileapi.S3FromEnv() S3`, `(S3) CreateBucket(ctx) error`
 - `fileapi.Store` interface: `Save`, `Open`, `Delete`
 - `fileapi.Frontend` interface: `Mount(router gin.IRouter, config FrontendConfig) error`
@@ -105,4 +108,5 @@ fileapi.Config{Store: MyStore{}, MaxSize: 50 << 20}
 - A body limit of your app must be bigger than `MaxSize` on this route.
 - More than one server: use a shared folder or your own `Store`.
 - Files are not checked for viruses.
-- Deleting a user does not delete their files: use `List` and `Delete`.
+- `Clean` deletes: give it a query for every table and text that names files.
+- Deleting a user does not delete their files: call `DeleteUser` in `authapi.Config{OnDelete}`.

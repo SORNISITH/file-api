@@ -10,9 +10,11 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	authapi "github.com/SORNISITH/auth-api"
 	"github.com/gin-gonic/gin"
@@ -244,4 +246,95 @@ func TestSongWithoutTag(t *testing.T) {
 			t.Errorf("%q: %d %s", content, code, file.Type)
 		}
 	}
+}
+
+func TestClean(t *testing.T) {
+	a := newApp(t)
+	db, err := sql.Open("sqlite", filepath.Join(filepath.Dir(a.dir), "files.db")+"?_pragma=busy_timeout(5000)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	_, body := a.upload("ann", "", "a.png", pngHead)
+	_, image := a.upload("ann", "", "b.png", pngHead)
+	_, lost := a.upload("bob", "", "c.png", pngHead)
+	m := New(Config{DB: db, Store: Disk{Dir: a.dir}})
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := db.Exec(query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec("CREATE TABLE posts (body TEXT, image TEXT)")
+	exec("INSERT INTO posts VALUES (?, NULL), ('', ?)", "text ![a](/api/files/"+body.ID+"?w=800) text", image.URL)
+	const posts = "SELECT body, image FROM posts"
+	clean := func(want int, queries ...string) error {
+		t.Helper()
+		n, err := m.Clean(t.Context(), 48*time.Hour, queries...)
+		if n != want {
+			t.Fatal(n, err)
+		}
+		return err
+	}
+	clean(0, posts) // all are new
+	exec("UPDATE nz_files SET created_at = 1")
+	if clean(0) == nil || clean(0, posts, "SELECT x FROM missing") == nil {
+		t.Error("cleans without knowing every place")
+	}
+	if err := clean(1, posts); err != nil || a.saved(t) != 2 {
+		t.Error(err, a.saved(t))
+	}
+	if w := a.do("GET", lost.URL, "bob"); w.Code != 404 {
+		t.Error(w.Code)
+	}
+	if err := m.DeleteUser(t.Context(), "ann"); err != nil || a.saved(t) != 0 {
+		t.Error(err, a.saved(t))
+	}
+}
+
+func TestCopy(t *testing.T) {
+	a := newApp(t)
+	db, err := sql.Open("sqlite", filepath.Join(filepath.Dir(a.dir), "files.db")+"?_pragma=busy_timeout(5000)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	_, one := a.upload("ann", "", "a.png", pngHead)
+	_, two := a.upload("ann", "", "b.png", pngHead)
+	m, dir := New(Config{DB: db, Store: Disk{Dir: a.dir}}), filepath.Join(t.TempDir(), "copy")
+	names := func(keep time.Duration) string {
+		t.Helper()
+		if err := m.Copy(t.Context(), dir, keep); err != nil {
+			t.Fatal(err)
+		}
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, e := range entries {
+			out = append(out, strings.NewReplacer(one.ID, "one", two.ID, "two").Replace(e.Name()))
+		}
+		slices.Sort(out)
+		return strings.Join(out, " ")
+	}
+	if got := names(time.Hour); got != "one two" {
+		t.Error(got)
+	}
+	if err := m.Delete(t.Context(), two.ID); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if got := names(time.Hour); got != "one two.gone" {
+			t.Error(got)
+		}
+	}
+	if got := names(0); got != "one" {
+		t.Error(got)
+	}
+	in, err := Disk{Dir: dir}.Open(t.Context(), one.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in.Close()
 }

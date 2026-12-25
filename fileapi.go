@@ -193,6 +193,74 @@ func (m *Module) Delete(ctx context.Context, id string) error {
 	return err
 }
 
+// DeleteUser [Public]: deletes all files of a user, for authapi.Config{OnDelete}.
+func (m *Module) DeleteUser(ctx context.Context, userID string) error {
+	files, err := m.List(ctx, userID)
+	for _, file := range files {
+		err = errors.Join(err, m.Delete(ctx, file.ID))
+	}
+	return err
+}
+
+var fileID = regexp.MustCompile(`[A-Z2-7]{26}`)
+
+// Clean [Public]: deletes files older than age that no text of the queries names; files.Clean(ctx, 48*time.Hour, "SELECT body, image FROM posts").
+func (m *Module) Clean(ctx context.Context, age time.Duration, queries ...string) (int, error) {
+	if len(queries) == 0 || age < time.Hour {
+		return 0, errors.New("file-api: Clean needs an age of an hour or more, and a query for every place with files")
+	}
+	// Read first: a file that is uploaded and used later is too young to go.
+	old, err := m.query(ctx, "WHERE created_at < ?", time.Now().Add(-age).UnixMilli())
+	if err != nil {
+		return 0, err
+	}
+	used := map[string]bool{}
+	for _, query := range queries {
+		if err := m.named(ctx, query, used); err != nil {
+			return 0, fmt.Errorf("file-api: clean: %w", err)
+		}
+	}
+	deleted := 0
+	for _, file := range old {
+		if used[file.ID] {
+			continue
+		}
+		if err := m.Delete(ctx, file.ID); err != nil {
+			return deleted, err
+		}
+		deleted++
+	}
+	return deleted, nil
+}
+
+// named [Private]: collects the file IDs in every column of a query.
+func (m *Module) named(ctx context.Context, query string, used map[string]bool) error {
+	rows, err := m.config.DB.QueryContext(ctx, query)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	columns, err := rows.Columns()
+	if err != nil {
+		return err
+	}
+	values, fields := make([]sql.NullString, len(columns)), make([]any, len(columns))
+	for i := range values {
+		fields[i] = &values[i]
+	}
+	for rows.Next() {
+		if err := rows.Scan(fields...); err != nil {
+			return err
+		}
+		for _, value := range values {
+			for _, id := range fileID.FindAllString(value.String, -1) {
+				used[id] = true
+			}
+		}
+	}
+	return rows.Err()
+}
+
 // handleUpload [Route]: POST /api/files
 func (m *Module) handleUpload(c *gin.Context) {
 	user, ok := m.config.Auth.CurrentUser(c)
