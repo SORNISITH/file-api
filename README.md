@@ -38,6 +38,7 @@ Or your own form:
 | `Store` | `fileapi.Store` | `fileapi.Disk{Dir: "./uploads"}`, `fileapi.S3FromEnv()` |
 | `MaxSize` | `int64` | `10 << 20` bytes for one file |
 | `MaxFiles` | `int` | `100` for one user |
+| `FilesOf` | `func(ctx, userID string) int` | none; own limit for some users, `0` = `MaxFiles` |
 | `Types` | `[]string` | JPEG, PNG, GIF, WebP, PDF; read from the content |
 | `Sizes` | `[]int` | `200, 400, 800, 1600`: widths for small images |
 | `Logger` | `*slog.Logger` | `slog.Default()` |
@@ -50,6 +51,12 @@ Cloud storage (Amazon S3, Cloudflare R2, MinIO), settings from the `S3_*` lines 
 
 ```go
 fileapi.Config{Store: fileapi.S3FromEnv()}
+```
+
+SVG, video and music:
+
+```go
+fileapi.Config{MaxSize: 20 << 20, Types: []string{"image/jpeg", "image/png", "image/webp", "image/svg+xml", "video/mp4", "video/webm", "audio/mpeg"}}
 ```
 
 Small image, made once and saved next to the file:
@@ -93,7 +100,8 @@ fileapi.Config{Store: MyStore{}, MaxSize: 50 << 20}
 ## Limits
 
 - Small images: 40 megapixels at most, a moving GIF becomes one picture.
-- `S3`: the server sends the file, a video cannot be opened in the middle.
+- SVG: scripts, events, links to other addresses and web pages inside are refused with `415`; 3 MB at most. Show it with `<img>`.
+- Video: `video/mp4` and `video/webm`, not `.mov` from an iPhone. Your own `Store` should return an `io.ReadSeeker`, iPhones ask for parts of a video.
 - A body limit of your app must be bigger than `MaxSize` on this route.
 - More than one server: use a shared folder or your own `Store`.
 - Files are not checked for viruses.

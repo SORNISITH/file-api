@@ -142,6 +142,21 @@ func TestS3Server(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	if err := store.Save(ctx, "range", strings.NewReader("0123456789")); err != nil {
+		t.Fatal(err)
+	}
+	part, err := store.Open(ctx, "range")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = part.(io.Seeker).Seek(6, io.SeekStart)
+	if end, err := io.ReadAll(part); string(end) != "6789" || err != nil {
+		t.Error(string(end), err)
+	}
+	part.Close()
+	if err := store.Delete(ctx, "range"); err != nil {
+		t.Error(err)
+	}
 	text := strings.Repeat("hello ខ្មែរ ", 1000)
 	for _, content := range []string{text, ""} {
 		if err := store.Save(ctx, "one_w200", strings.NewReader(content)); err != nil {

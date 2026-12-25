@@ -61,25 +61,75 @@ func (s S3) Save(ctx context.Context, id string, content io.Reader) error {
 	if _, err := file.Seek(0, io.SeekStart); err != nil {
 		return err
 	}
-	response, err := s.send(ctx, http.MethodPut, id, io.NopCloser(file), size)
+	response, err := s.send(ctx, http.MethodPut, id, io.NopCloser(file), size, 0)
 	if err != nil {
 		return err
 	}
 	return response.Body.Close()
 }
 
-// Open [Public]: downloads a file.
+// Open [Public]: downloads a file; the content is also an io.Seeker, so a video can start in the middle.
 func (s S3) Open(ctx context.Context, id string) (io.ReadCloser, error) {
-	response, err := s.send(ctx, http.MethodGet, id, nil, 0)
+	response, err := s.send(ctx, http.MethodGet, id, nil, 0, 0)
 	if err != nil {
 		return nil, err
 	}
-	return response.Body, nil
+	if response.ContentLength < 0 {
+		return response.Body, nil
+	}
+	return &s3File{ctx: ctx, store: s, id: id, size: response.ContentLength, body: response.Body}, nil
 }
+
+// s3File [Private]: a file that is downloaded from the place where it is read.
+type s3File struct {
+	ctx           context.Context
+	store         S3
+	id            string
+	size, at, got int64 // got: the place of body
+	body          io.ReadCloser
+}
+
+// Seek [Public]: moves the place, the next Read downloads from there.
+func (f *s3File) Seek(offset int64, whence int) (int64, error) {
+	switch whence {
+	case io.SeekCurrent:
+		offset += f.at
+	case io.SeekEnd:
+		offset += f.size
+	}
+	if offset < 0 {
+		return 0, errors.New("s3: wrong place in the file")
+	}
+	f.at = offset
+	return offset, nil
+}
+
+// Read [Public]: reads from the current place.
+func (f *s3File) Read(p []byte) (int, error) {
+	if f.at >= f.size {
+		return 0, io.EOF
+	}
+	if f.at != f.got {
+		_ = f.body.Close()
+		response, err := f.store.send(f.ctx, http.MethodGet, f.id, nil, 0, f.at)
+		if err != nil {
+			f.body, f.got = http.NoBody, -1
+			return 0, err
+		}
+		f.body, f.got = response.Body, f.at
+	}
+	n, err := f.body.Read(p)
+	f.at += int64(n)
+	f.got = f.at
+	return n, err
+}
+
+// Close [Public]: ends the download.
+func (f *s3File) Close() error { return f.body.Close() }
 
 // Delete [Public]: deletes a file, a missing file is fine.
 func (s S3) Delete(ctx context.Context, id string) error {
-	response, err := s.send(ctx, http.MethodDelete, id, nil, 0)
+	response, err := s.send(ctx, http.MethodDelete, id, nil, 0, 0)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
@@ -92,9 +142,9 @@ func (s S3) Delete(ctx context.Context, id string) error {
 // CreateBucket [Public]: creates the private bucket on your own MinIO, an existing one is fine.
 func (s S3) CreateBucket(ctx context.Context) error {
 	s.Folder = ""
-	response, err := s.send(ctx, http.MethodHead, "", nil, 0)
+	response, err := s.send(ctx, http.MethodHead, "", nil, 0, 0)
 	if errors.Is(err, os.ErrNotExist) {
-		response, err = s.send(ctx, http.MethodPut, "", nil, 0)
+		response, err = s.send(ctx, http.MethodPut, "", nil, 0, 0)
 	}
 	if err != nil {
 		return err
@@ -102,8 +152,8 @@ func (s S3) CreateBucket(ctx context.Context) error {
 	return response.Body.Close()
 }
 
-// send [Private]: sends a signed request; without id for the bucket.
-func (s S3) send(ctx context.Context, method, id string, body io.ReadCloser, size int64) (*http.Response, error) {
+// send [Private]: sends a signed request; without id for the bucket, from is the first byte of a download.
+func (s S3) send(ctx context.Context, method, id string, body io.ReadCloser, size, from int64) (*http.Response, error) {
 	path := []string{strings.TrimRight(s.Endpoint, "/"), s.Bucket}
 	if folder := strings.Trim(s.Folder, "/"); folder != "" {
 		path = append(path, folder)
@@ -116,12 +166,15 @@ func (s S3) send(ctx context.Context, method, id string, body io.ReadCloser, siz
 	if size == 0 {
 		request.Body = nil
 	}
+	if from > 0 {
+		request.Header.Set("Range", fmt.Sprintf("bytes=%d-", from))
+	}
 	s.sign(request, time.Now().UTC())
 	response, err := s3Client.Do(request)
 	if err != nil {
 		return nil, err
 	}
-	if response.StatusCode < 300 {
+	if response.StatusCode < 300 && (from == 0 || response.StatusCode == http.StatusPartialContent) {
 		return response, nil
 	}
 	defer response.Body.Close()

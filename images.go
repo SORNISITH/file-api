@@ -35,6 +35,10 @@ func (m *Module) handleSized(c *gin.Context, file File) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "w must be one of " + strings.Trim(fmt.Sprint(m.config.Sizes), "[]")})
 		return
 	}
+	if file.Type == svgType { // sharp in every size
+		m.serve(c, file)
+		return
+	}
 	if !strings.HasPrefix(file.Type, "image/") {
 		c.JSON(http.StatusUnsupportedMediaType, gin.H{"error": "not an image"})
 		return

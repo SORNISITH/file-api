@@ -10,6 +10,7 @@ package fileapi
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/rand"
 	"database/sql"
@@ -41,20 +42,21 @@ type Store interface {
 
 // Config [Public]: settings and dependencies.
 type Config struct {
-	Router    gin.IRouter           // required
-	Auth      authapi.Authenticator // required
-	DB        *sql.DB               // required
-	Dialect   string                // "sqlite" (default) | "postgres" | "mysql"
-	Table     string                // "nz_files" (default)
-	Prefix    string                // "/api/files" (default)
-	Store     Store                 // fileapi.Disk{Dir: "./uploads"} (default) | fileapi.S3FromEnv()
-	MaxSize   int64                 // 10 << 20 (default), bytes of one file
-	MaxFiles  int                   // 100 (default), files of one user
-	Types     []string              // []string{"image/jpeg", "image/png", "image/gif", "image/webp", "application/pdf"} (default)
-	Sizes     []int                 // []int{200, 400, 800, 1600} (default), widths for ?w=
-	Logger    *slog.Logger          // slog.Default() (default)
-	UI        Frontend              // fileui.New(fileui.Config{Prefix: "/files"}) (default file-ui on {Prefix}/ui)
-	DisableUI bool                  // true -> no page
+	Router    gin.IRouter                                  // required
+	Auth      authapi.Authenticator                        // required
+	DB        *sql.DB                                      // required
+	Dialect   string                                       // "sqlite" (default) | "postgres" | "mysql"
+	Table     string                                       // "nz_files" (default)
+	Prefix    string                                       // "/api/files" (default)
+	Store     Store                                        // fileapi.Disk{Dir: "./uploads"} (default) | fileapi.S3FromEnv()
+	MaxSize   int64                                        // 10 << 20 (default), bytes of one file
+	MaxFiles  int                                          // 100 (default), files of one user
+	FilesOf   func(ctx context.Context, userID string) int // own limit for some users, 0 -> MaxFiles
+	Types     []string                                     // []string{"image/jpeg", "image/png", "image/gif", "image/webp", "application/pdf"} (default), also "image/svg+xml", "video/mp4", "video/webm", "audio/mpeg"
+	Sizes     []int                                        // []int{200, 400, 800, 1600} (default), widths for ?w=
+	Logger    *slog.Logger                                 // slog.Default() (default)
+	UI        Frontend                                     // fileui.New(fileui.Config{Prefix: "/files"}) (default file-ui on {Prefix}/ui)
+	DisableUI bool                                         // true -> no page
 }
 
 // File [Public]: one uploaded file.
@@ -204,8 +206,9 @@ func (m *Module) handleUpload(c *gin.Context) {
 		m.fail(c, "count files", err)
 		return
 	}
-	if count >= m.config.MaxFiles {
-		m.full(c)
+	most := m.limit(ctx, user.ID)
+	if count >= most {
+		m.full(c, most)
 		return
 	}
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, m.config.MaxSize+1<<20)
@@ -221,14 +224,14 @@ func (m *Module) handleUpload(c *gin.Context) {
 			return
 		}
 		if part.FormName() == "file" && part.FileName() != "" {
-			m.save(c, user.ID, part.FileName(), part)
+			m.save(c, user.ID, part.FileName(), part, most)
 			return
 		}
 	}
 }
 
 // save [Private]: checks the content, saves it and answers.
-func (m *Module) save(c *gin.Context, ownerID, name string, content io.Reader) {
+func (m *Module) save(c *gin.Context, ownerID, name string, content io.Reader, most int) {
 	ctx := c.Request.Context()
 	// Reads the type from the content, the browser can lie about it.
 	start := bufio.NewReaderSize(content, 512)
@@ -242,6 +245,17 @@ func (m *Module) save(c *gin.Context, ownerID, name string, content io.Reader) {
 		return
 	}
 	kind, _, _ := strings.Cut(http.DetectContentType(head), ";")
+	if strings.HasPrefix(kind, "text/") && strings.EqualFold(filepath.Ext(name), ".svg") && slices.Contains(m.config.Types, svgType) {
+		picture, err := io.ReadAll(io.LimitReader(start, maxSVG+1))
+		if err == nil {
+			err = checkSVG(picture)
+		}
+		if err != nil {
+			c.JSON(http.StatusUnsupportedMediaType, gin.H{"error": err.Error()})
+			return
+		}
+		kind, start = svgType, bufio.NewReader(bytes.NewReader(picture))
+	}
 	if !slices.Contains(m.config.Types, kind) {
 		c.JSON(http.StatusUnsupportedMediaType, gin.H{"error": "allowed types: " + strings.Join(m.config.Types, ", ")})
 		return
@@ -274,7 +288,7 @@ func (m *Module) save(c *gin.Context, ownerID, name string, content io.Reader) {
 		return
 	}
 	// Counts again, because uploads at the same time all pass the first check.
-	if count, err := m.count(ctx, ownerID); err != nil || count > m.config.MaxFiles {
+	if count, err := m.count(ctx, ownerID); err != nil || count > most {
 		if err := m.Delete(context.WithoutCancel(ctx), file.ID); err != nil {
 			m.config.Logger.Error("file-api: delete extra file", "id", file.ID, "error", err)
 		}
@@ -282,7 +296,7 @@ func (m *Module) save(c *gin.Context, ownerID, name string, content io.Reader) {
 			m.fail(c, "count files", err)
 			return
 		}
-		m.full(c)
+		m.full(c, most)
 		return
 	}
 	c.JSON(http.StatusCreated, file)
@@ -294,9 +308,19 @@ func (m *Module) count(ctx context.Context, ownerID string) (count int, err erro
 	return count, err
 }
 
+// limit [Private]: returns the number of files a user may have.
+func (m *Module) limit(ctx context.Context, userID string) int {
+	if m.config.FilesOf != nil {
+		if n := m.config.FilesOf(ctx, userID); n > 0 {
+			return n
+		}
+	}
+	return m.config.MaxFiles
+}
+
 // full [Private]: answers 409 when the user has too many files.
-func (m *Module) full(c *gin.Context) {
-	c.JSON(http.StatusConflict, gin.H{"error": fmt.Sprintf("the limit is %d files, delete one first", m.config.MaxFiles)})
+func (m *Module) full(c *gin.Context, most int) {
+	c.JSON(http.StatusConflict, gin.H{"error": fmt.Sprintf("the limit is %d files, delete one first", most)})
 }
 
 // remove [Private]: deletes the content of a failed upload.
@@ -345,12 +369,15 @@ func (m *Module) serve(c *gin.Context, file File) {
 	}
 	defer content.Close()
 	show := "attachment"
-	if file.Type == "application/pdf" || (strings.HasPrefix(file.Type, "image/") && file.Type != "image/svg+xml") {
+	if file.Type == "application/pdf" || (strings.HasPrefix(file.Type, "image/") && file.Type != svgType) {
 		show = "inline"
 	}
 	header := c.Writer.Header()
 	header.Set("Content-Type", file.Type)
 	header.Set("X-Content-Type-Options", "nosniff")
+	if file.Type == svgType {
+		header.Set("Content-Security-Policy", "default-src 'none'; img-src data:; style-src 'unsafe-inline'; sandbox")
+	}
 	header.Set("Content-Disposition", mime.FormatMediaType(show, map[string]string{"filename": file.Name}))
 	header.Set("Cache-Control", "private, no-cache")
 	if file.Public {

@@ -2,6 +2,7 @@ package fileapi
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"encoding/json"
 	"mime/multipart"
@@ -217,5 +218,12 @@ func TestUIInGroup(t *testing.T) {
 		if w.Code != 200 || !strings.Contains(w.Body.String(), want) || strings.HasSuffix(path, "/ui") && !strings.Contains(w.Body.String(), `src="/v1/x/ui/page.js"`) {
 			t.Error(path, w.Code, w.Body)
 		}
+	}
+}
+
+func TestFilesOf(t *testing.T) {
+	m := New(Config{MaxFiles: 2, FilesOf: func(_ context.Context, id string) int { return map[string]int{"designer": 9}[id] }})
+	if m.limit(t.Context(), "designer") != 9 || m.limit(t.Context(), "ann") != 2 {
+		t.Error("wrong limit")
 	}
 }
