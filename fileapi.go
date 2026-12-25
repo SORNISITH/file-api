@@ -245,6 +245,10 @@ func (m *Module) save(c *gin.Context, ownerID, name string, content io.Reader, m
 		return
 	}
 	kind, _, _ := strings.Cut(http.DetectContentType(head), ";")
+	// Many songs have no ID3 tag, then an MPEG layer 3 frame is at the start.
+	if kind == "application/octet-stream" && len(head) > 2 && head[0] == 0xFF && head[1]&0xE6 == 0xE2 && head[2]&0xF0 != 0xF0 {
+		kind = "audio/mpeg"
+	}
 	if strings.HasPrefix(kind, "text/") && strings.EqualFold(filepath.Ext(name), ".svg") && slices.Contains(m.config.Types, svgType) {
 		picture, err := io.ReadAll(io.LimitReader(start, maxSVG+1))
 		if err == nil {

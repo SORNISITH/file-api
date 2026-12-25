@@ -227,3 +227,21 @@ func TestFilesOf(t *testing.T) {
 		t.Error("wrong limit")
 	}
 }
+
+func TestSongWithoutTag(t *testing.T) {
+	a := newApp(t)
+	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "songs.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	a.router = gin.New()
+	if err := New(Config{Router: a.router, Auth: headerAuth{}, DB: db, Store: Disk{Dir: a.dir}, Types: []string{"audio/mpeg"}}).Init(); err != nil {
+		t.Fatal(err)
+	}
+	for content, want := range map[string]int{"\xff\xfb\x90\x64\x00\x00": 201, "ID3\x04\x00": 201, "\xff\xf1\x50\x80\x00": 415, "\xff\xd8\xff\xe0": 415, "\xff": 415} {
+		if code, file := a.upload("a", "", "song.mp3", content); code != want || code == 201 && file.Type != "audio/mpeg" {
+			t.Errorf("%q: %d %s", content, code, file.Type)
+		}
+	}
+}
