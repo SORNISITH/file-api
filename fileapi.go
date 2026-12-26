@@ -92,6 +92,9 @@ type Module struct {
 // ErrNotFound [Public]: the file does not exist.
 var ErrNotFound = errors.New("file-api: file not found")
 
+// An own ID looks like rand.Text, so Clean finds it.
+var ownID = regexp.MustCompile(`^[A-Z2-7]{26}$`)
+
 var tableName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,50}$`)
 
 // New [Public]: creates the module.
@@ -324,55 +327,62 @@ func (m *Module) handleUpload(c *gin.Context) {
 	}
 }
 
-// save [Private]: checks the content, saves it and answers.
-func (m *Module) save(c *gin.Context, ownerID, name string, content io.Reader, most int) {
-	ctx := c.Request.Context()
+// refused [Private]: a file that is not saved, with the HTTP status and the reason.
+type refused struct {
+	status  int
+	message string
+}
+
+// Error [Public]: returns the reason.
+func (r *refused) Error() string { return r.message }
+
+// Save [Public]: saves a file from your own code: File{OwnerID: id, Name: "a.jpg", Public: true}; ID "" = a new one.
+func (m *Module) Save(ctx context.Context, file File, content io.Reader) (File, error) {
 	// Reads the type from the content, the browser can lie about it.
 	start := bufio.NewReaderSize(content, 512)
 	head, err := start.Peek(512)
 	if err != nil && !errors.Is(err, io.EOF) {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "the upload stopped"})
-		return
+		return file, &refused{http.StatusBadRequest, "the upload stopped"}
 	}
 	if len(head) == 0 {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "the file is empty"})
-		return
+		return file, &refused{http.StatusBadRequest, "the file is empty"}
 	}
 	kind, _, _ := strings.Cut(http.DetectContentType(head), ";")
 	// Many songs have no ID3 tag, then an MPEG layer 3 frame is at the start.
 	if kind == "application/octet-stream" && len(head) > 2 && head[0] == 0xFF && head[1]&0xE6 == 0xE2 && head[2]&0xF0 != 0xF0 {
 		kind = "audio/mpeg"
 	}
-	if strings.HasPrefix(kind, "text/") && strings.EqualFold(filepath.Ext(name), ".svg") && slices.Contains(m.config.Types, svgType) {
+	if strings.HasPrefix(kind, "text/") && strings.EqualFold(filepath.Ext(file.Name), ".svg") && slices.Contains(m.config.Types, svgType) {
 		picture, err := io.ReadAll(io.LimitReader(start, maxSVG+1))
 		if err == nil {
 			err = checkSVG(picture)
 		}
 		if err != nil {
-			c.JSON(http.StatusUnsupportedMediaType, gin.H{"error": err.Error()})
-			return
+			return file, &refused{http.StatusUnsupportedMediaType, err.Error()}
 		}
 		kind, start = svgType, bufio.NewReader(bytes.NewReader(picture))
 	}
 	if !slices.Contains(m.config.Types, kind) {
-		c.JSON(http.StatusUnsupportedMediaType, gin.H{"error": "allowed types: " + strings.Join(m.config.Types, ", ")})
-		return
+		return file, &refused{http.StatusUnsupportedMediaType, "allowed types: " + strings.Join(m.config.Types, ", ")}
 	}
-	file := File{ID: rand.Text(), OwnerID: ownerID, Name: cleanName(name), Type: kind, Public: c.Query("public") == "1", CreatedAt: time.Now().UTC().Truncate(time.Millisecond)}
-	file.URL = m.path + "/" + file.ID
+	if file.ID == "" {
+		file.ID = rand.Text()
+	} else if _, err := m.Find(ctx, file.ID); err == nil {
+		return file, &refused{http.StatusConflict, "a file with this ID exists"}
+	} else if !ownID.MatchString(file.ID) || !errors.Is(err, ErrNotFound) {
+		return file, fmt.Errorf("file-api: ID %q: %w", file.ID, err)
+	}
+	file.Name, file.Type, file.CreatedAt, file.URL = cleanName(file.Name), kind, time.Now().UTC().Truncate(time.Millisecond), m.path+"/"+file.ID
 	limited := &limitReader{reader: start, left: m.config.MaxSize}
 	if err := m.config.Store.Save(ctx, file.ID, limited); err != nil {
 		m.remove(file.ID)
 		if limited.tooBig {
-			c.JSON(http.StatusRequestEntityTooLarge, gin.H{"error": fmt.Sprintf("the file is over %d bytes", m.config.MaxSize)})
-			return
+			return file, &refused{http.StatusRequestEntityTooLarge, fmt.Sprintf("the file is over %d bytes", m.config.MaxSize)}
 		}
 		if limited.err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "the upload stopped"})
-			return
+			return file, &refused{http.StatusBadRequest, "the upload stopped"}
 		}
-		m.fail(c, "save file", err)
-		return
+		return file, err
 	}
 	file.Size = m.config.MaxSize - limited.left
 	public := 0
@@ -380,8 +390,23 @@ func (m *Module) save(c *gin.Context, ownerID, name string, content io.Reader, m
 		public = 1
 	}
 	if _, err := m.config.DB.ExecContext(ctx, m.sql("INSERT INTO {t} (id, owner_id, name, type, size, public, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)"),
-		file.ID, ownerID, file.Name, file.Type, file.Size, public, file.CreatedAt.UnixMilli()); err != nil {
+		file.ID, file.OwnerID, file.Name, file.Type, file.Size, public, file.CreatedAt.UnixMilli()); err != nil {
 		m.remove(file.ID)
+		return file, err
+	}
+	return file, nil
+}
+
+// save [Private]: saves an upload and answers.
+func (m *Module) save(c *gin.Context, ownerID, name string, content io.Reader, most int) {
+	ctx := c.Request.Context()
+	file, err := m.Save(ctx, File{OwnerID: ownerID, Name: name, Public: c.Query("public") == "1"}, content)
+	var no *refused
+	if errors.As(err, &no) {
+		c.JSON(no.status, gin.H{"error": no.message})
+		return
+	}
+	if err != nil {
 		m.fail(c, "save file", err)
 		return
 	}

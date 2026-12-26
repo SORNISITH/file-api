@@ -81,6 +81,7 @@ fileapi.Config{Store: MyStore{}, MaxSize: 50 << 20}
 
 - `fileapi.New(config Config) *Module`
 - `(m *Module) Init() error`
+- `(m *Module) Save(ctx, file File, content io.Reader) (File, error)`: from your own code, `File{OwnerID: id, Name: "a.jpg", Public: true}`; `ID` "" = a new one, or 26 letters `A-Z2-7`
 - `(m *Module) Find(ctx, id string) (File, error)`
 - `(m *Module) List(ctx, ownerID string) ([]File, error)`
 - `(m *Module) Delete(ctx, id string) error`

@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"io"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -353,4 +354,34 @@ func TestCopy(t *testing.T) {
 		t.Fatal(err)
 	}
 	in.Close()
+}
+
+func TestSaveFromCode(t *testing.T) {
+	r := gin.New()
+	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "s.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	m := New(Config{Router: r, Auth: headerAuth{}, DB: db, Store: Disk{Dir: t.TempDir()}, DisableUI: true})
+	if err := m.Init(); err != nil {
+		t.Fatal(err)
+	}
+	picture := func() io.Reader { return strings.NewReader(pngHead + "data") }
+	file, err := m.Save(t.Context(), File{ID: strings.Repeat("A", 26), OwnerID: "ann", Name: "a.png", Public: true}, picture())
+	if err != nil || file.URL != "/api/files/"+strings.Repeat("A", 26) || file.Type != "image/png" {
+		t.Fatal(file, err)
+	}
+	w := httptest.NewRecorder()
+	if r.ServeHTTP(w, httptest.NewRequest("GET", file.URL, nil)); w.Code != 200 || w.Body.String() != pngHead+"data" {
+		t.Fatal(w.Code)
+	}
+	for _, id := range []string{strings.Repeat("A", 26), "../x", "old-1"} {
+		if _, err := m.Save(t.Context(), File{ID: id, Name: "b.png"}, picture()); err == nil {
+			t.Error("saved ", id)
+		}
+	}
+	if _, err := m.Save(t.Context(), File{Name: "b.html"}, strings.NewReader("<html><script>")); err == nil {
+		t.Error("saved a web page")
+	}
 }
