@@ -194,7 +194,8 @@ func (m *Module) Delete(ctx context.Context, id string) error {
 	}
 	err := m.config.Store.Delete(ctx, id)
 	for _, width := range m.config.Sizes {
-		err = errors.Join(err, m.config.Store.Delete(ctx, sizedID(id, width)))
+		// The second name is from versions before v0.6.1.
+		err = errors.Join(err, m.config.Store.Delete(ctx, sizedID(id, width)), m.config.Store.Delete(ctx, fmt.Sprintf("%s_w%d", id, width)))
 	}
 	return err
 }

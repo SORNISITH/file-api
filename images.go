@@ -26,7 +26,7 @@ const maxPixels = 40_000_000
 var errImage = errors.New("this image cannot be made smaller")
 
 // sizedID [Private]: returns the storage name of a small image.
-func sizedID(id string, width int) string { return fmt.Sprintf("%s_w%d", id, width) }
+func sizedID(id string, width int) string { return fmt.Sprintf("%s_v2w%d", id, width) }
 
 // handleSized [Private]: sends a small image, made at the first request.
 func (m *Module) handleSized(c *gin.Context, file File) {
@@ -114,6 +114,9 @@ func shrink(source []byte, width int) ([]byte, error) {
 	if err != nil {
 		return nil, errImage
 	}
+	if kind == "webp" {
+		fullRange(picture)
+	}
 	w, h := max(1, info.Width*width/from), max(1, info.Height*width/from)
 	small := image.NewRGBA(image.Rect(0, 0, w, h))
 	draw.BiLinear.Scale(small, small.Bounds(), picture, picture.Bounds(), draw.Src, nil)
@@ -125,6 +128,30 @@ func shrink(source []byte, width int) ([]byte, error) {
 		err = png.Encode(&out, small)
 	}
 	return out.Bytes(), err
+}
+
+// fullRange [Private]: WebP keeps brightness as 16 to 235, Go reads it as 0 to 255 and white gets grey.
+func fullRange(picture image.Image) {
+	var p *image.YCbCr
+	switch v := picture.(type) {
+	case *image.YCbCr:
+		p = v
+	case *image.NYCbCrA:
+		p = &v.YCbCr
+	default:
+		return
+	}
+	var light, color [256]uint8
+	for i := range 256 {
+		light[i] = uint8(min(255, max(0, (i-16)*255/219)))
+		color[i] = uint8(min(255, max(0, 128+(i-128)*255/224)))
+	}
+	for i, v := range p.Y {
+		p.Y[i] = light[v]
+	}
+	for i := range p.Cb {
+		p.Cb[i], p.Cr[i] = color[p.Cb[i]], color[p.Cr[i]]
+	}
 }
 
 // upright [Private]: turns a photo the way the camera was held, 1 to 8 from EXIF.
