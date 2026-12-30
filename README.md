@@ -1,5 +1,7 @@
 # file-api: File uploads for a Gin app
 
+**[Example](https://sornisith.github.io/example/file-api)**
+
 Lets signed-in users upload, list, open and delete files. Files are private to their owner unless they are uploaded as public. They are saved in a folder or in your own storage.
 
 ## Configuration
