@@ -6,6 +6,8 @@ github.com/SORNISITH/auth-ui v0.5.0 h1:NJTTYizKVxudggjUo3hgmZ60XdOcAuk5UJR/g2TLv
 github.com/SORNISITH/auth-ui v0.5.0/go.mod h1:2SBOiH9jcDHjsbBcMf31GcqjKRUa9pv1cDMQveV0r9U=
 github.com/SORNISITH/file-ui v0.2.1 h1:NTHQ+zZYWf5Al1AhLJHmy0p3HbS+4tF+BipMPFyOxaU=
 github.com/SORNISITH/file-ui v0.2.1/go.mod h1:bISti33iy5sF+PflxZJ1DQV8tb4qMclhCL+t+X5Qaa0=
+github.com/SORNISITH/theme-ui v0.3.0 h1:gunCGS8VcNgEZ/VKs1t3p+CTRW+0lQuL9yCAYDxbTAo=
+github.com/SORNISITH/theme-ui v0.3.0/go.mod h1:GgapX78NH5zBhH3c02I5LugyZunXxAb2IAs/Tai2MJw=
 github.com/a-h/templ v0.3.1100 h1:lQhjVs1IL+M6QWUvojaFBd21+kzwATppSyWkWB9oHoM=
 github.com/a-h/templ v0.3.1100/go.mod h1:j1WAOR7749mlo1AxFLQ7qbDFW5VwyoqszRTlKqEHN9M=
 github.com/bytedance/gopkg v0.1.3 h1:TPBSwH8RsouGCBcMBktLt1AymVo2TVsBVCY4b6TnZ/M=
