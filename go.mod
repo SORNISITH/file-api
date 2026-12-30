@@ -5,6 +5,7 @@ go 1.27.5
 require (
 	github.com/SORNISITH/auth-api v0.7.0
 	github.com/SORNISITH/file-ui v0.2.1
+	github.com/SORNISITH/theme-ui v0.3.0
 	github.com/gin-gonic/gin v1.12.0
 	golang.org/x/image v0.49.0
 	modernc.org/sqlite v1.64.0
