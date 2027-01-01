@@ -90,7 +90,7 @@ fileapi.Config{Store: MyStore{}, MaxSize: 50 << 20}
 - `(m *Module) DeleteUser(ctx, userID string) error`: all files of a user, for `authapi.Config{OnDelete}`
 - `(m *Module) Clean(ctx, age time.Duration, queries ...string) (int, error)`: deletes files older than `age` that no query names, for example `"SELECT image FROM products"`
 - `(m *Module) Copy(ctx, dir string, keep time.Duration, more ...string) error`: copies S3 files to a folder, for the backup; `more` = IDs that other modules saved in the `Store`
-- `fileapi.Disk{Dir}`, `fileapi.S3{Endpoint, Region, Bucket, Folder, AccessKey, SecretKey}`, `fileapi.S3FromEnv() S3`, `(S3) CreateBucket(ctx) error`
+- `fileapi.Disk{Dir}`, `fileapi.S3{Endpoint, Region, Bucket, Folder, AccessKey, SecretKey}`, `fileapi.S3FromEnv() S3`, `(S3) CreateBucket(ctx) error`, `(S3) List(ctx, each func(id string) error) error`
 - `fileapi.Store` interface: `Save`, `Open`, `Delete`
 - `fileapi.Frontend` interface: `Mount(router gin.IRouter, config FrontendConfig) error`
 

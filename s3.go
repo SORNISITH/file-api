@@ -5,6 +5,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
@@ -139,6 +140,42 @@ func (s S3) Delete(ctx context.Context, id string) error {
 	return response.Body.Close()
 }
 
+// List [Public]: calls each with the ID of every file in the bucket and Folder.
+func (s S3) List(ctx context.Context, each func(id string) error) error {
+	folder := strings.Trim(s.Folder, "/")
+	if folder != "" {
+		folder += "/"
+	}
+	all := s
+	all.Folder = "" // the list is a question to the bucket
+	query := url.Values{"list-type": {"2"}, "prefix": {folder}}
+	for {
+		// The signature wants %20, not +.
+		response, err := all.send(ctx, http.MethodGet, "?"+strings.ReplaceAll(query.Encode(), "+", "%20"), nil, 0, 0)
+		if err != nil {
+			return err
+		}
+		var page struct {
+			Contents []struct{ Key string }
+			Next     string `xml:"NextContinuationToken"`
+		}
+		err = xml.NewDecoder(response.Body).Decode(&page)
+		response.Body.Close()
+		if err != nil {
+			return fmt.Errorf("s3: list: %w", err)
+		}
+		for _, file := range page.Contents {
+			if err := each(strings.TrimPrefix(file.Key, folder)); err != nil {
+				return err
+			}
+		}
+		if page.Next == "" {
+			return nil
+		}
+		query.Set("continuation-token", page.Next)
+	}
+}
+
 // CreateBucket [Public]: creates the private bucket on your own MinIO, an existing one is fine.
 func (s S3) CreateBucket(ctx context.Context) error {
 	s.Folder = ""
@@ -155,10 +192,13 @@ func (s S3) CreateBucket(ctx context.Context) error {
 // send [Private]: sends a signed request; without id for the bucket, from is the first byte of a download.
 func (s S3) send(ctx context.Context, method, id string, body io.ReadCloser, size, from int64) (*http.Response, error) {
 	path := []string{strings.TrimRight(s.Endpoint, "/"), s.Bucket}
+	if !strings.HasPrefix(id, "?") { // only List asks with a query, in a name these signs are letters
+		id = strings.NewReplacer("%", "%25", "?", "%3F", "#", "%23").Replace(id)
+	}
 	if folder := strings.Trim(s.Folder, "/"); folder != "" {
 		path = append(path, folder)
 	}
-	request, err := http.NewRequestWithContext(ctx, method, strings.TrimRight(strings.Join(append(path, id), "/"), "/"), body)
+	request, err := http.NewRequestWithContext(ctx, method, strings.Replace(strings.TrimRight(strings.Join(append(path, id), "/"), "/"), "/?", "?", 1), body)
 	if err != nil {
 		return nil, err
 	}
@@ -196,7 +236,7 @@ func (s S3) sign(r *http.Request, now time.Time) {
 	r.Header.Set("X-Amz-Date", stamp)
 	r.Header.Set("X-Amz-Content-Sha256", payload)
 	const signed = "host;x-amz-content-sha256;x-amz-date"
-	canonical := strings.Join([]string{r.Method, r.URL.EscapedPath(), "", "host:" + r.URL.Host, "x-amz-content-sha256:" + payload, "x-amz-date:" + stamp, "", signed, payload}, "\n")
+	canonical := strings.Join([]string{r.Method, r.URL.EscapedPath(), r.URL.RawQuery, "host:" + r.URL.Host, "x-amz-content-sha256:" + payload, "x-amz-date:" + stamp, "", signed, payload}, "\n")
 	hash := sha256.Sum256([]byte(canonical))
 	scope := day + "/" + region + "/s3/aws4_request"
 	text := "AWS4-HMAC-SHA256\n" + stamp + "\n" + scope + "\n" + hex.EncodeToString(hash[:])
