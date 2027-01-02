@@ -5,6 +5,7 @@
 //
 // Routes: POST GET /api/files  GET DELETE /api/files/:id
 // Small images: GET /api/files/:id?w=400
+// Move and zoom before the upload: import { crop } from "/api/files/crop.js"
 // Custom: Config{Store: fileapi.S3FromEnv(), MaxSize: 50 << 20}
 package fileapi
 
@@ -14,6 +15,7 @@ import (
 	"context"
 	"crypto/rand"
 	"database/sql"
+	_ "embed"
 	"errors"
 	"fmt"
 	"io"
@@ -33,6 +35,9 @@ import (
 	fileui "github.com/SORNISITH/file-ui"
 	"github.com/gin-gonic/gin"
 )
+
+//go:embed web/crop.js
+var cropScript []byte
 
 // Store [Interface]: saves the content of files.
 type Store interface {
@@ -154,6 +159,11 @@ func (m *Module) Init() error {
 	group := c.Router.Group(c.Prefix)
 	group.POST("", c.Auth.RequireAuth(), m.handleUpload)
 	group.GET("", c.Auth.RequireAuth(), m.handleList)
+	group.GET("/crop.js", func(c *gin.Context) {
+		c.Header("Cache-Control", "no-cache")
+		c.Header("X-Content-Type-Options", "nosniff")
+		c.Data(http.StatusOK, "text/javascript; charset=utf-8", cropScript)
+	})
 	group.GET("/:id", m.handleGet)
 	group.DELETE("/:id", c.Auth.RequireAuth(), m.handleDelete)
 	if c.DisableUI {

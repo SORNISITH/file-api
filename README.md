@@ -103,6 +103,7 @@ fileapi.Config{Store: MyStore{}, MaxSize: 50 << 20}
 | `GET` | `/api/files/:id` | content; `404` when not allowed |
 | `GET` | `/api/files/:id?w=400` | small image without its photo data such as the place; `400` other width, `415` not an image |
 | `DELETE` | `/api/files/:id` | `204` |
+| `GET` | `/api/files/crop.js` | script: window to move, zoom and cut a picture |
 | `GET` | `/api/files/ui` | page from `file-ui` |
 
 ## Limits
